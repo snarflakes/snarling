@@ -135,16 +135,46 @@ def _wake_thread(detector, can_trigger, trigger):
             if s >= WAKE_WORD_THRESHOLD and (now - last_hit) >= WAKE_WORD_REFRACTORY_SEC:
                 last_hit = now
                 log.info("wake hit: score=%.3f threshold=%.2f", s, WAKE_WORD_THRESHOLD)
+                # RELEASE the mic: the VAD recorder needs exclusive access.
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                mic_back = False
                 try:
                     trigger(s)
+                    log.info("wake wait: recorder active, mic released")
+                    # Poll until the voice path is done recording (mic busy flag
+                    # flips back when _voice_recording clears).
+                    deadline = time.monotonic() + 40  # VAD max window + slack
+                    while time.monotonic() < deadline:
+                        if can_trigger():
+                            mic_back = True
+                            break
+                        time.sleep(0.25)
+                    log.info("wake resume: mic reclaimed (%s)", mic_back)
                 except Exception:
                     log.exception("wake trigger failed")
-                # drop buffered audio; recorder takes the mic next
-                detector.buffer = np.zeros((0,), dtype=np.int16)
-                if hasattr(detector, "featq"):
-                    detector.featq = np.zeros((0, EMB_DIM), dtype=np.float32)
-                # swallow next ~1.5 s of audio while recorder spins up
-                proc.stdout.read(int(1.5 * SR) * 2)
+                finally:
+                    # Reclaim mic: reopen capture and re-arm state
+                    detector.buffer = np.zeros((0,), dtype=np.int16)
+                    if hasattr(detector, "featq"):
+                        detector.featq = np.zeros((0, EMB_DIM), dtype=np.float32)
+                    # re-drain any stale samples then resume loop with new arecord
+                    old = proc
+                    proc = subprocess.Popen(
+                        ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1",
+                         "-f", "S16_LE", "-t", "raw", "-q"],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    try:
+                        old.stdout.close()
+                    except Exception:
+                        pass
+                    continue  # next loop iteration reads from the fresh stream
     finally:
         try:
             proc.terminate()
