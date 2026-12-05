@@ -108,6 +108,18 @@ class WakeDetector:
         return s
 
 
+def _reap(p):
+    """Reap a killed arecord off-thread so wake response never blocks."""
+    try:
+        p.wait(timeout=3)
+    except Exception:
+        pass
+    try:
+        p.stdout.close()
+    except Exception:
+        pass
+
+
 def _wake_thread(detector, can_trigger, trigger):
     proc = subprocess.Popen(
         ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1", "-f", "S16_LE",
@@ -118,6 +130,10 @@ def _wake_thread(detector, can_trigger, trigger):
     scored = 0
     try:
         while True:
+            if proc is None:
+                # mic handed to the VAD recorder; idle until re-arm
+                time.sleep(0.1)
+                continue
             buf = proc.stdout.read(CHUNK_SAMPLES * 2)
             if not buf or len(buf) < CHUNK_SAMPLES * 2:
                 break
@@ -135,45 +151,35 @@ def _wake_thread(detector, can_trigger, trigger):
             if s >= WAKE_WORD_THRESHOLD and (now - last_hit) >= WAKE_WORD_REFRACTORY_SEC:
                 last_hit = now
                 log.info("wake hit: score=%.3f threshold=%.2f", s, WAKE_WORD_THRESHOLD)
-                # RELEASE the mic: the VAD recorder needs exclusive access.
-                proc.terminate()
+                # RELEASE the mic instantly (no blocking wait) so trigger fires fast:
+                # the display should show Listening within ~100ms of the hit.
+                mic_proc = proc
+                proc = None  # mark: no active capture during recorder window
                 try:
-                    proc.wait(timeout=2)
+                    mic_proc.kill()  # SIGKILL: no graceful-drain delay
                 except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                mic_back = False
+                    pass
+                threading.Thread(target=_reap, args=(mic_proc,), daemon=True).start()
                 try:
                     trigger(s)
                     log.info("wake wait: recorder active, mic released")
-                    # Poll until the voice path is done recording (mic busy flag
-                    # flips back when _voice_recording clears).
                     deadline = time.monotonic() + 40  # VAD max window + slack
                     while time.monotonic() < deadline:
                         if can_trigger():
-                            mic_back = True
                             break
                         time.sleep(0.25)
-                    log.info("wake resume: mic reclaimed (%s)", mic_back)
+                    log.info("wake resume: mic reclaimed")
                 except Exception:
                     log.exception("wake trigger failed")
                 finally:
-                    # Reclaim mic: reopen capture and re-arm state
+                    # Re-arm: fresh feature state + fresh capture stream
                     detector.buffer = np.zeros((0,), dtype=np.int16)
                     if hasattr(detector, "featq"):
                         detector.featq = np.zeros((0, EMB_DIM), dtype=np.float32)
-                    # re-drain any stale samples then resume loop with new arecord
-                    old = proc
                     proc = subprocess.Popen(
                         ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1",
                          "-f", "S16_LE", "-t", "raw", "-q"],
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                    try:
-                        old.stdout.close()
-                    except Exception:
-                        pass
                     continue  # next loop iteration reads from the fresh stream
     finally:
         try:
