@@ -366,9 +366,16 @@ class TTSWorker:
             while True:
                 text = self._q.get()
                 try:
+                    # Mic-live handling: DEFER, don't drop. Requeue and wait for
+                    # the recorder to finish so wake-word answers never vanish.
                     if self._recording_fn is not None and self._recording_fn():
-                        print("[snarling] TTS skipped — mic recording")
-                        continue
+                        wait_start = time.monotonic()
+                        while (self._recording_fn()
+                               and time.monotonic() - wait_start < 45):
+                            time.sleep(0.3)
+                        if self._recording_fn():
+                            print("[snarling] TTS drop — mic busy >45s")
+                            continue
                     self._speak(text)
                 except Exception as e:
                     print(f"[snarling] TTS worker error: {e}")
