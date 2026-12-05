@@ -3162,6 +3162,27 @@ class snarlingCreature:
 
         print("Goodbye!")
 
+    def _wake_can_trigger(self):
+        """Gate for the wake-word thread — mirrors the X-button rule:
+        only fire when device idle and mic is usable."""
+        return (
+            self._mic_available
+            and self.state not in (STATE_AWAITING_APPROVAL, STATE_NOTIFYING,
+                                   STATE_LISTENING, STATE_PROCESSING)
+        )
+
+    def _wake_triggered(self, score):
+        """Called from the wake thread on a hit — same path as the X button."""
+        print(f"[snarling] Wake word hit (score={score:.3f}) — recording")
+        try:
+            append_log(f"wake hit score={score:.3f}")
+        except Exception:
+            pass
+        self.status_message = "🎙 Listening..."
+        self.status_timer = 900
+        self.led_timer = 10
+        self.trigger_voice_input()
+
     def run(self):
         """Main loop"""
         print("🐛 snarling Creature Started!")
@@ -3172,6 +3193,19 @@ class snarlingCreature:
         print("  Y: Toggle thermal camera view")
         print("  Ctrl+C: Exit")
         print()
+
+        # Start wake-word detection (opt-in, no-op unless WAKE_WORD_ENABLED)
+        try:
+            import wake_snarling
+            if wake_snarling.start(self._wake_can_trigger, self._wake_triggered) is not None:
+                self.status_message = "👂 Wake word armed"
+                self.status_timer = 180
+                try:
+                    append_log("wake word armed")
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"[snarling] Wake word init failed: {e}")
 
         # Start thermal sensor (after display is initialized)
         if self._thermal_available and self.thermal is not None:

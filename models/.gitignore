@@ -1,0 +1,3 @@
+# Wake-word model binaries — trained artifacts, not source. Kept on-device only.
+*
+!.gitignore
