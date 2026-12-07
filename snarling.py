@@ -88,7 +88,9 @@ COLOR_INNER_FRAME = (255, 255, 255) # White inner frame
 COLOR_BUTTON_INDICATOR = (80, 80, 100)  # Soft grey for button hints
 COLOR_STATUS_BOX = (255, 255, 255)  # White status boxes
 COLOR_STATUS_DIM = (60, 60, 80)    # Dim/off status boxes
-COLOR_BANNER_BG = (42, 42, 62)    # Slightly lighter dark for banner area #2A2A3E
+COLOR_BANNER_BG = (242, 236, 225)   # Cream banner panel #F2ECE1
+COLOR_BANNER_INK = (55, 48, 42)     # Warm near-black text on the cream panel
+COLOR_BANNER_ACCENT = (150, 60, 55) # Warm red for banner headers on cream
 COLOR_SEPARATOR = (255, 255, 255)  # White separator line
 
 # ── Voice VAD configuration ────────────────────────────────────────────────
@@ -1064,8 +1066,18 @@ class snarlingCreature:
         )
 
     def draw_banner_background(self):
-        """No filled background below separator — just the line."""
-        pass
+        """Cream panel below the separator for banner text (notification
+        reveal, approval, status messages). Wired in 2026-12-07 (owner go):
+        text previously floated on the main background with no contrast
+        panel. Drawn just below the separator line so the white line stays
+        visible."""
+        inset = BORDER_MARGIN + INNER_FRAME_INSET + 1
+        sep_y = HEIGHT - inset - BANNER_HEIGHT
+        banner_bottom = HEIGHT - inset - 4
+        self.draw.rectangle(
+            (inset + 1, sep_y + 1, WIDTH - inset - 1, banner_bottom),
+            fill=COLOR_BANNER_BG
+        )
 
     def draw_face(self):
         """Draw the face expression in the center of the screen using DejaVuSansMono like pwnagotchi"""
@@ -1211,7 +1223,7 @@ class snarlingCreature:
                 line_height = 22
                 for i in range(min(len(lines), 3)):
                     y = banner_top + (i * line_height)
-                    self.draw.text((text_left, y), lines[i], fill=(255, 255, 255), font=msg_font)
+                    self.draw.text((text_left, y), lines[i], fill=COLOR_BANNER_INK, font=msg_font)
             else:
                 # Show subtle hint so user knows they can interact
                 hint_text = "• A: read  B: dismiss"
@@ -1241,15 +1253,15 @@ class snarlingCreature:
 
             if is_banner1:
                 # Banner 1: header + action (2 lines)
-                self.draw.text((text_left, banner_top), lines[0], fill=(255, 200, 200), font=header_font)
+                self.draw.text((text_left, banner_top), lines[0], fill=COLOR_BANNER_ACCENT, font=header_font)
                 if lines[1]:
-                    self.draw.text((text_left, banner_top + 28), lines[1], fill=(255, 255, 255), font=msg_font)
+                    self.draw.text((text_left, banner_top + 28), lines[1], fill=COLOR_BANNER_INK, font=msg_font)
             else:
                 # Banner 2: description (3 lines)
                 line_height = 22
                 for i in range(min(len(lines), 3)):
                     y = banner_top + (i * line_height)
-                    self.draw.text((text_left, y), lines[i], fill=(255, 255, 255), font=msg_font)
+                    self.draw.text((text_left, y), lines[i], fill=COLOR_BANNER_INK, font=msg_font)
 
         # Status message overlay (non-approval, non-notification)
         elif self.status_timer > 0:
@@ -1290,7 +1302,7 @@ class snarlingCreature:
             for line_text in lines:
                 if y + 24 > banner_bottom:
                     break
-                self._render_mixed_line(self.draw, text_left, y, line_text, status_font, emoji_font_status, (255, 255, 255))
+                self._render_mixed_line(self.draw, text_left, y, line_text, status_font, emoji_font_status, COLOR_BANNER_INK)
                 y += 24
 
     def _is_emoji_char(self, ch):
@@ -3149,7 +3161,7 @@ class snarlingCreature:
                 for line in lines:
                     if y + 24 > banner_bottom:
                         break
-                    self.draw.text((text_left, y), line, fill=(255, 255, 255), font=status_font)
+                    self.draw.text((text_left, y), line, fill=COLOR_BANNER_INK, font=status_font)
                     y += 24
             return
         
