@@ -1069,15 +1069,21 @@ class snarlingCreature:
         """Cream panel below the separator for banner text (notification
         reveal, approval, status messages). Wired in 2026-12-07 (owner go):
         text previously floated on the main background with no contrast
-        panel. Drawn just below the separator line so the white line stays
-        visible."""
-        inset = BORDER_MARGIN + INNER_FRAME_INSET + 1
+        panel. Corner fix (same day, owner note): the panel uses the inner
+        frame's exact bbox and radius with only the bottom corners rounded,
+        then the frame is repainted on top — the cream follows the white
+        line's curvature with no dark wedges at the bottom sides."""
+        inset = BORDER_MARGIN + INNER_FRAME_INSET
         sep_y = HEIGHT - inset - BANNER_HEIGHT
-        banner_bottom = HEIGHT - inset - 4
-        self.draw.rectangle(
-            (inset + 1, sep_y + 1, WIDTH - inset - 1, banner_bottom),
+        self.draw.rounded_rectangle(
+            (inset, sep_y + 1, WIDTH - inset, HEIGHT - inset),
+            radius=BORDER_RADIUS - 2,
+            corners=(False, False, True, True),
             fill=COLOR_BANNER_BG
         )
+        # Repaint the frame stroke the panel just covered — cream now abuts
+        # the white curve exactly along the bottom left and right.
+        self.draw_inner_frame()
 
     def draw_face(self):
         """Draw the face expression in the center of the screen using DejaVuSansMono like pwnagotchi"""
@@ -3133,9 +3139,12 @@ class snarlingCreature:
                 text_left = inset + 10
                 text_right = WIDTH - inset - 30
                 max_text_width = text_right - text_left
-                # Show in the banner area
-                self.draw.rectangle(
-                    (inset + 1, banner_top - 4, WIDTH - inset - 1, banner_bottom),
+                # Show in the banner area — same bottom-corner curvature as
+                # the awake banner panel so both views match
+                self.draw.rounded_rectangle(
+                    (inset, banner_top - 4, WIDTH - inset, HEIGHT - inset),
+                    radius=BORDER_RADIUS - 2,
+                    corners=(False, False, True, True),
                     fill=COLOR_BANNER_BG
                 )
                 try:
