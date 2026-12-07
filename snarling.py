@@ -484,6 +484,7 @@ class snarlingCreature:
 
         # ── Mic availability ────────────────────────────────────
         self._mic_available = False
+        self._wake_cooldown_until = 0.0  # suppress wake re-triggers after empty capture
         try:
             import subprocess as _sp
             result = _sp.run(["arecord", "-l"], capture_output=True, text=True, timeout=3)
@@ -1337,9 +1338,24 @@ class snarlingCreature:
         self.status_timer = 60
 
     def trigger_voice_input(self):
-        """Record audio locally (Silero VAD–controlled when available), then POST WAV path to plugin"""
+        """Record audio locally (Silero VAD–controlled when available), then POST WAV path to plugin.
+        Optional source ("button"/"wake") scopes the sub-0.5s guard + wake cooldown
+        to wake-triggered captures only; button pathway is never gated (owner
+        directive 2026-12-05: wake tooling must not restrict button input)."""
         import threading
         import subprocess
+        self._voice_source = getattr(self, "_pending_voice_source", "button")
+
+        # X-button mic arbitration (2026-12-06): a BUTTON capture must free card3
+        # from the wake thread's persistent arecord before opening its own. Set
+        # the shared release event; the wake loop kills its arecord and waits.
+        if self._voice_source == "button":
+            try:
+                from wake_snarling import _mic_release_event
+                _mic_release_event.set()
+                time.sleep(0.6)  # wake loop reaction window (kills arecord + drains)
+            except Exception:
+                pass  # wake module disabled — nothing to release
 
         self._voice_recording = True   # suppress TTS while mic is live
         self.state = STATE_LISTENING
@@ -1517,10 +1533,26 @@ class snarlingCreature:
                     wf.setframerate(VAD_SAMPLE_RATE)
                     wf.writeframes(b''.join(keep_frames))
 
-                dur = len(keep_frames) / 2 / VAD_SAMPLE_RATE
+                # BUGFIX (2026-12-05): len(keep_frames) counts 32ms chunks, not
+                # bytes — real captures computed as ~0.0s (cosmetic since Oct)
+                # and tripped the 0.5s rejection guard for ALL recordings.
+                dur = sum(len(f) for f in keep_frames) / 2 / VAD_SAMPLE_RATE
                 print(f"[snarling] WAV written: {wav_path} ({dur:.1f}s of {elapsed:.1f}s recorded)")
                 try: append_log(f"VAD wav: {dur:.1f}s written")
                 except: pass
+
+                # Hardening (2026-12-04 owner-approved; scoped 2026-12-05): sub-0.5s
+                # WAKE captures only — no transcription + wake cooldown so chatter
+                # can't chain cycles. Button-triggered captures are NEVER gated.
+                if dur < 0.5 and getattr(self, "_voice_source", "button") == "wake":
+                    try: append_log(f"VAD wav rejected: {dur:.2f}s < 0.5s minimum — no transcription, wake cooldown 10s")
+                    except: pass
+                    self.state = STATE_SLEEPING
+                    self.status_message = "🔇 Too brief"
+                    self.status_timer = 120
+                    self.led_timer = 0
+                    self._wake_cooldown_until = time.monotonic() + 10.0
+                    return
 
                 # Show thinking state
                 self.state = STATE_PROCESSING
@@ -3174,6 +3206,7 @@ class snarlingCreature:
         only fire when device idle and mic is usable."""
         return (
             self._mic_available
+            and time.monotonic() >= self._wake_cooldown_until
             and self.state not in (STATE_AWAITING_APPROVAL, STATE_NOTIFYING,
                                    STATE_LISTENING, STATE_PROCESSING)
         )
@@ -3188,6 +3221,7 @@ class snarlingCreature:
         self.status_message = "🎙 Listening..."
         self.status_timer = 900
         self.led_timer = 10
+        self._pending_voice_source = "wake"
         self.trigger_voice_input()
 
     def run(self):

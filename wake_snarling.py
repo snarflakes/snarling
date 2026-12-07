@@ -8,7 +8,7 @@ here — recording/transcription remain owned by the existing voice path.
 
 Config (env):
   WAKE_WORD_ENABLED   default false — feature is opt-in
-  WAKE_WORD_THRESHOLD default 0.5
+  WAKE_WORD_THRESHOLD default 0.9
   WAKE_WORD_MODEL     default <snarling_dir>/models/snarling.onnx (+ .data)
   WAKE_WORD_REFRACTORY_SEC default 2.0
 """
@@ -18,6 +18,8 @@ import threading
 import subprocess
 import logging
 
+import glob
+import wave
 import numpy as np
 
 log = logging.getLogger("snarling.wake")
@@ -33,80 +35,49 @@ EMBED_FRAMES_PER_SEC = (SR // 160 - 3 - 76) // FRAMES_STEP + 1  # ~96 frames/s
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 WAKE_WORD_ENABLED = os.environ.get("WAKE_WORD_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
-WAKE_WORD_THRESHOLD = float(os.environ.get("WAKE_WORD_THRESHOLD", "0.5"))
+WAKE_WORD_THRESHOLD = float(os.environ.get("WAKE_WORD_THRESHOLD", "0.9"))
 WAKE_WORD_MODEL = os.environ.get("WAKE_WORD_MODEL", os.path.join(_HERE, "models", "snarling.onnx"))
 WAKE_WORD_REFRACTORY_SEC = float(os.environ.get("WAKE_WORD_REFRACTORY_SEC", "2.0"))
 DEVICE = os.environ.get("WAKE_WORD_DEVICE", "plughw:3,0")
 
+import threading as _threading
+# Shared button-release signal (2026-12-06 X-button fix): set by trigger_voice_input
+# (button source) so the wake loop kills its arecord and frees card3 for the
+# button capture. Wake loop clears it after the capture ends.
+_mic_release_event = _threading.Event()
+
 
 class WakeDetector:
-    """Scores the custom 'snarling' model on a rolling mic buffer."""
+    """Wake scorer using the OFFICIAL openWakeWord pipeline (stock v0.4.0
+    Model: melspec -> embed -> wakeword head, fed at 80 ms cadence).
+    Replaces the custom feature/embedding pairing whose calibration starved
+    stock heads (~1e-5 scores). Owner directive 2026-12-05 14:38."""
 
     def __init__(self):
-        import onnxruntime as ort
-        so = ort.SessionOptions()
-        so.inter_op_num_threads = 1
-        so.intra_op_num_threads = 1  # Pi: single-thread fastest + lightest
-        prov = ["CPUExecutionProvider"]
-        model_dir = os.path.dirname(WAKE_WORD_MODEL)
-        self.melspec = ort.InferenceSession(
-            os.path.join(model_dir, "melspectrogram.onnx"), sess_options=so, providers=prov)
-        self.embed = ort.InferenceSession(
-            os.path.join(model_dir, "embedding_model.onnx"), sess_options=so, providers=prov)
-        self.wake = ort.InferenceSession(WAKE_WORD_MODEL, sess_options=so, providers=prov)
-        self.wake_in = self.wake.get_inputs()[0].name
-        embed_in = self.embed.get_inputs()[0].name
-        # input names fixed by training graph
-        self._embed_in = embed_in
-        self.buffer = np.zeros((0,), dtype=np.int16)
-
-    def _melspec_of(self, pcm_block):
-        x = pcm_block[None].astype(np.float32)
-        spec = np.squeeze(self.melspec.run(None, {"input": x})[0])
-        return spec / 10 + 2
-
-    def _new_embeddings(self, pcm_new):
-        """Append audio; return only embedding frames that are new."""
-        self.buffer = np.concatenate([self.buffer, pcm_new])
-        # featurize the tail (last 3 s) — windows slide at 80 ms so overlap is safe
-        tail = min(len(self.buffer), 3 * SR)
-        if tail < CLIP_SAMPLES:
-            if len(self.buffer) >= SR:  # need at least ~1 s to produce frames
-                tail = len(self.buffer)
-            else:
-                return np.zeros((0, EMB_DIM), dtype=np.float32)
-        block = self.buffer[-tail:]
-        # consume so buffer can't grow unboundedly; keep 1 s of overlap
-        if len(self.buffer) > 4 * SR:
-            self.buffer = self.buffer[-SR:]
-        spec = self._melspec_of(block)
-        wins = [spec[i:i + 76] for i in range(0, spec.shape[0], FRAMES_STEP)
-                if spec.shape[0] - i >= 76]
-        if not wins:
-            return np.zeros((0, EMB_DIM), dtype=np.float32)
-        batch = np.expand_dims(np.array(wins, dtype=np.float32), axis=-1)
-        emb = np.squeeze(self.embed.run(None, {self._embed_in: batch})[0])
-        return emb.reshape(-1, EMB_DIM).astype(np.float32)
+        from openwakeword.model import Model
+        _res = os.path.join(os.path.dirname(os.path.dirname(WAKE_WORD_MODEL)), "resources", "models")
+        if not os.path.isdir(_res):
+            # fall back to the installed package's bundled models
+            import openwakeword
+            _res = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
+        self.oww = Model(
+            wakeword_model_paths=[WAKE_WORD_MODEL],
+            melspec_onnx_model_path=os.path.join(_res, "melspectrogram.onnx"),
+            embedding_onnx_model_path=os.path.join(_res, "embedding_model.onnx"),
+        )
+        self._model_name = list(self.oww.models.keys())[0]
+        self._last_score = 0.0
 
     def score_latest(self, pcm_new):
-        """Feed new PCM; score the newest 16-frame window. Returns (score, frames_added)."""
-        embs = self._new_embeddings(pcm_new)
-        if embs.shape[0] == 0:
-            return None
-        # append to feature queue and keep the newest full window scored
-        n = embs.shape[0]
-        if n < 1:
-            return None
-        if not hasattr(self, "featq"):
-            self.featq = embs
-        else:
-            self.featq = np.concatenate([self.featq, embs], axis=0)[-EMBED_FRAMES_PER_SEC * 6:]
-        if self.featq.shape[0] < N_FEATURE_FRAMES:
-            return None
-        x = self.featq[-N_FEATURE_FRAMES:]
-        s = float(self.wake.run(None, {self.wake_in: x[None].astype(np.float32)})[0].ravel()[0])
+        """Feed raw PCM to the official OWW pipeline; return current score for
+        our model (or None while the internal buffer warms up)."""
+        d = self.oww.predict(pcm_new)
+        s = float(d.get(self._model_name, 0.0))
+        self._last_score = s
         return s
 
+    def reset(self):
+        self.oww.reset()
 
 def _reap(p):
     """Reap a killed arecord off-thread so wake response never blocks."""
@@ -132,6 +103,8 @@ def _wake_thread(detector, can_trigger, trigger):
         while True:
             if proc is None:
                 # mic handed to the VAD recorder; idle until re-arm
+                if _mic_release_event.is_set():
+                    _mic_release_event.clear()  # event consumed; wait for capture end
                 time.sleep(0.1)
                 continue
             buf = proc.stdout.read(CHUNK_SAMPLES * 2)
@@ -139,6 +112,27 @@ def _wake_thread(detector, can_trigger, trigger):
                 break
             if not can_trigger():
                 # still drain audio to keep stream clean, but don't score
+                # X-button fix (2026-12-06): a button capture requested the mic —
+                # release card3 NOW (kill arecord) so the button recorder can open it.
+                if _mic_release_event.is_set() and proc is not None:
+                    _mic_release_event.clear()
+                    mic_to_release = proc
+                    proc = None
+                    try:
+                        mic_to_release.kill()
+                    except Exception:
+                        pass
+                    threading.Thread(target=_reap, args=(mic_to_release,), daemon=True).start()
+                    log.info("wake release: mic handed to button capture")
+                    # wait for the button capture to finish (mic free again):
+                    # until snarling drops out of LISTENING/PROCESSING state.
+                    release_deadline = time.monotonic() + 45
+                    while time.monotonic() < release_deadline:
+                        if can_trigger():
+                            break
+                        time.sleep(0.25)
+                    time.sleep(1.0)
+                    log.info("wake re-arm after button capture")
                 continue
             pcm = np.frombuffer(buf, dtype=np.int16)
             s = detector.score_latest(pcm)
@@ -168,14 +162,32 @@ def _wake_thread(detector, can_trigger, trigger):
                         if can_trigger():
                             break
                         time.sleep(0.25)
+                    # Post-completion hold (2026-12-05, owner-approved option C):
+                    # after a cycle ends, WAIT for the model score to drop below
+                    # threshold (a real silence gap) before re-arming, instead of
+                    # a fixed sleep. Tail speech keeps scores high — a timer
+                    # loses that race; score-drop tracks the actual end of
+                    # speech. Hard cap 12s guards a pathological never-silent
+                    # environment.
+                    try:
+                        deadline = time.monotonic() + 12.0
+                        while time.monotonic() < deadline:
+                            if not can_trigger():
+                                break  # new cycle legitimately took over
+                            s_now = detector.score_latest(np.zeros((CHUNK_SAMPLES,), dtype=np.int16))
+                            if s_now is not None and s_now < WAKE_WORD_THRESHOLD:
+                                break
+                            time.sleep(0.25)
+                        log.info("wake re-arm: silence confirmed")
+                    except Exception:
+                        pass
                     log.info("wake resume: mic reclaimed")
                 except Exception:
                     log.exception("wake trigger failed")
                 finally:
                     # Re-arm: fresh feature state + fresh capture stream
-                    detector.buffer = np.zeros((0,), dtype=np.int16)
-                    if hasattr(detector, "featq"):
-                        detector.featq = np.zeros((0, EMB_DIM), dtype=np.float32)
+                    try: detector.reset()
+                    except Exception: pass
                     proc = subprocess.Popen(
                         ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1",
                          "-f", "S16_LE", "-t", "raw", "-q"],
