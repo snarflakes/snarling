@@ -1344,7 +1344,14 @@ class snarlingCreature:
         directive 2026-12-05: wake tooling must not restrict button input)."""
         import threading
         import subprocess
+        # Consume-once semantics (2026-12-06 22:07, owner go): the wake path
+        # sets _pending_voice_source="wake" for its capture; after reading it
+        # here, clear it so later BUTTON captures don't inherit the stale
+        # "wake" value (which skipped the card3 release fix). Returns the
+        # correct source for every capture regardless of order.
         self._voice_source = getattr(self, "_pending_voice_source", "button")
+        if hasattr(self, "_pending_voice_source"):
+            del self._pending_voice_source  # consumed — next capture defaults to button
 
         # X-button mic arbitration (2026-12-06): a BUTTON capture must free card3
         # from the wake thread's persistent arecord before opening its own. Set
