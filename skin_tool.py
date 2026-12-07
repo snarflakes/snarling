@@ -177,8 +177,12 @@ def main():
         out = publish(args.background, args.border, args.skip_reload)
     elif args.cmd == "reset":
         out = reset(args.skip_reload)
+    elif args.cmd == "status":
+        out = status()
+        out["ok"] = not out.get("snarling", {}).get("error")
     else:
         out = status()
+        out["ok"] = not out.get("snarling", {}).get("error")
     print(json.dumps(out, indent=2))
     sys.exit(0 if out.get("ok") else 1)
 
