@@ -133,6 +133,16 @@ def _wake_thread(detector, can_trigger, trigger):
                     time.sleep(0.25)
                 time.sleep(1.0)
                 log.info("wake re-arm after button capture")
+                # 2026-12-06 22:12 (owner go): the release branch MUST respawn
+                # the arecord — without it the loop falls into the proc=None
+                # idle branch forever (deaf to Hey Jarvis). Mirrors the
+                # hit-path's finally block.
+                try: detector.reset()
+                except Exception: pass
+                proc = subprocess.Popen(
+                    ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1",
+                     "-f", "S16_LE", "-t", "raw", "-q"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if not can_trigger():
                 # still drain audio to keep stream clean, but don't score
                 continue
