@@ -110,29 +110,31 @@ def _wake_thread(detector, can_trigger, trigger):
             buf = proc.stdout.read(CHUNK_SAMPLES * 2)
             if not buf or len(buf) < CHUNK_SAMPLES * 2:
                 break
+            # X-button mic arbitration (2026-12-06 21:46, owner go): the release
+            # event must be checked BEFORE the can_trigger() split — in the
+            # sleeping state can_trigger() is True, so the event check inside
+            # that branch was never reached and the button capture got EBUSY.
+            if _mic_release_event.is_set() and proc is not None:
+                _mic_release_event.clear()
+                mic_to_release = proc
+                proc = None
+                try:
+                    mic_to_release.kill()
+                except Exception:
+                    pass
+                threading.Thread(target=_reap, args=(mic_to_release,), daemon=True).start()
+                log.info("wake release: mic handed to button capture")
+                # wait for the button capture to finish (mic free again):
+                # until snarling drops out of LISTENING/PROCESSING state.
+                release_deadline = time.monotonic() + 45
+                while time.monotonic() < release_deadline:
+                    if can_trigger():
+                        break
+                    time.sleep(0.25)
+                time.sleep(1.0)
+                log.info("wake re-arm after button capture")
             if not can_trigger():
                 # still drain audio to keep stream clean, but don't score
-                # X-button fix (2026-12-06): a button capture requested the mic —
-                # release card3 NOW (kill arecord) so the button recorder can open it.
-                if _mic_release_event.is_set() and proc is not None:
-                    _mic_release_event.clear()
-                    mic_to_release = proc
-                    proc = None
-                    try:
-                        mic_to_release.kill()
-                    except Exception:
-                        pass
-                    threading.Thread(target=_reap, args=(mic_to_release,), daemon=True).start()
-                    log.info("wake release: mic handed to button capture")
-                    # wait for the button capture to finish (mic free again):
-                    # until snarling drops out of LISTENING/PROCESSING state.
-                    release_deadline = time.monotonic() + 45
-                    while time.monotonic() < release_deadline:
-                        if can_trigger():
-                            break
-                        time.sleep(0.25)
-                    time.sleep(1.0)
-                    log.info("wake re-arm after button capture")
                 continue
             pcm = np.frombuffer(buf, dtype=np.int16)
             s = detector.score_latest(pcm)
