@@ -1171,8 +1171,9 @@ class snarlingCreature:
         text_right = WIDTH - inset - 30
         max_text_width = text_right - text_left
 
-        # Mute indicator
-        if self.mute:
+        # Mute indicator (hidden while a banner is active — it sits in the
+        # banner area and would cover the cream panel and message text)
+        if self.mute and not self._is_banner_active():
             # Emoji rendered with NotoSansSymbols2 (DejaVu doesn't have emoji glyphs)
             if not hasattr(self, '_emoji_font_small'):
                 try:
@@ -1723,7 +1724,13 @@ class snarlingCreature:
             self._thermal_view = False
             logger.warning("thermal_view module not found, disabling thermal view")
 
-        """Toggle mute/quiet mode"""
+    def toggle_mute(self):
+        """Toggle mute/quiet mode.
+
+        Restored as a proper method 2026-12-07: a botched extraction had left
+        this body orphaned inside _draw_thermal_view, so every thermal frame
+        flipped self.mute — leaving the 🔇 indicator permanently stuck over
+        the banner panel. Currently unbound (no button maps to it)."""
         self.mute = not self.mute
         self.status_message = "Muted" if self.mute else "Unmuted"
         self.status_timer = 45
