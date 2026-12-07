@@ -1301,8 +1301,11 @@ class snarlingCreature:
 
     def _apply_face_dimming(self, x, y, w, h):
         """Feathered dark patch behind the face region (skin mode only).
-        Blends a soft rounded-rect dim into the composited background+border
-        so the resting face stays legible without a visible cutout."""
+        Disabled (owner report 2026-12-07): the blended region read as an
+        opaque container around the ASCII faces. Kept as a no-op so the
+        call site and tuning history remain intact; the skin itself carries
+        the dark center zone behind the face."""
+        return
         try:
             from PIL import ImageFilter
             pad = 28
