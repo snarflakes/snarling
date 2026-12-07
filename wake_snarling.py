@@ -99,6 +99,7 @@ def _wake_thread(detector, can_trigger, trigger):
     log.info("wake thread listening (model=%s, threshold=%.2f)", WAKE_WORD_MODEL, WAKE_WORD_THRESHOLD)
     last_hit = 0.0
     scored = 0
+    fail_streak = 0  # consecutive short/empty mic-stream reads
     try:
         while True:
             if proc is None:
@@ -109,7 +110,33 @@ def _wake_thread(detector, can_trigger, trigger):
                 continue
             buf = proc.stdout.read(CHUNK_SAMPLES * 2)
             if not buf or len(buf) < CHUNK_SAMPLES * 2:
-                break
+                # 2026-12-07 (owner go): a short/empty read means the mic
+                # stream died — the respawned arecord lost the EBUSY race
+                # with the button recorder, or the USB mic hiccuped.
+                # Do NOT exit the thread: kill the corpse, back off, respawn,
+                # keep listening. (Overnight 12-06 the wake thread took this
+                # break and stayed dead silently until manual restart.)
+                if proc is not None:
+                    try: proc.kill()
+                    except Exception: pass
+                    threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+                fail_streak += 1
+                delay = min(0.25 * (2 ** (fail_streak - 1)), 5.0)
+                log.warning("wake mic stream died (#%d) — respawn in %.2fs",
+                            fail_streak, delay)
+                time.sleep(delay)
+                proc = None
+                while proc is None:
+                    try:
+                        proc = subprocess.Popen(
+                            ["arecord", "-D", DEVICE, "-r", str(SR), "-c", "1",
+                             "-f", "S16_LE", "-t", "raw", "-q"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    except Exception as e:
+                        log.warning("wake respawn failed (%s)", e)
+                        time.sleep(min(0.25 * (2 ** (fail_streak - 1)), 5.0))
+                continue
+            fail_streak = 0
             # X-button mic arbitration (2026-12-06 21:46, owner go): the release
             # event must be checked BEFORE the can_trigger() split — in the
             # sleeping state can_trigger() is True, so the event check inside
