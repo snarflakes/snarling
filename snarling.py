@@ -16,6 +16,9 @@ import os
 import json
 import threading
 import queue
+import tempfile
+import shutil
+import time
 
 # Fix output buffering so print statements show up immediately in logs
 sys.stdout.reconfigure(line_buffering=True)
@@ -132,6 +135,59 @@ STATUS_BOX_SIZE = 8           # Status box size (px)
 STATUS_BOX_GAP = 4            # Gap between status boxes
 STATUS_BOX_Y = 0              # Will be calculated relative to top
 BANNER_HEIGHT = 80            # Banner area height when visible
+
+# ── Skin system (Evolve into…) ──────────────────────────────────────────────
+# Optional static skin layers: skins/current/{background.png,border.png}.
+# Directory resolved relative to snarling.py so the CWD never matters
+# (skins/current may be a symlink for atomic pair publication).
+SKIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins", "current")
+
+
+def _validate_skin_pair(dirpath):
+    """Load and validate a skin pair as a unit.
+
+    Returns (background, border, error):
+      - both files absent          -> (None, None, None)          # original GUI
+      - pair valid                 -> (RGBImage, RGBAImage, None) # apply
+      - one missing / invalid      -> (None, None, reason_str)    # keep current
+
+    background.png and border.png must both be 320x240 PNGs; the border must
+    contain transparency (at least one pixel with alpha < 255).
+    """
+    bg_path = os.path.join(dirpath, "background.png")
+    border_path = os.path.join(dirpath, "border.png")
+    has_bg = os.path.isfile(bg_path)
+    has_border = os.path.isfile(border_path)
+
+    if not has_bg and not has_border:
+        return None, None, None
+
+    if has_bg != has_border:
+        missing = "background.png" if not has_bg else "border.png"
+        return None, None, f"incomplete pair: {missing} missing"
+
+    try:
+        bg = Image.open(bg_path)
+        bg.load()
+        if bg.size != (WIDTH, HEIGHT) or bg.format != "PNG":
+            return None, None, f"background.png invalid: size={bg.size} format={bg.format} (need 320x240 PNG)"
+        bg = bg.convert("RGB")
+    except Exception as e:
+        return None, None, f"background.png unreadable: {e}"
+
+    try:
+        border = Image.open(border_path)
+        border.load()
+        if border.size != (WIDTH, HEIGHT) or border.format != "PNG":
+            return None, None, f"border.png invalid: size={border.size} format={border.format} (need 320x240 PNG)"
+        border = border.convert("RGBA")
+        alpha_min, _ = border.getchannel("A").getextrema()
+        if alpha_min >= 255:
+            return None, None, "border.png has no transparency (fully opaque)"
+    except Exception as e:
+        return None, None, f"border.png unreadable: {e}"
+
+    return bg, border, None
 
 # Notification LED colors by priority
 NOTIFY_LED_COLORS = {
@@ -583,6 +639,14 @@ class snarlingCreature:
         self.draw = ImageDraw.Draw(self.img)
         self.display = DisplayHATMini(self.img)
 
+        # ── Skin cache (Evolve into…) — decoded pair kept in memory ───────
+        self._skin_lock = threading.Lock()
+        self._skin_background = None   # PIL RGB Image or None (original GUI)
+        self._skin_border = None       # PIL RGBA Image or None
+        self._skin_active = False
+        self._skin_error = None
+        self.reload_skin(initial=True)
+
         # Set initial LED
         self.update_led()
 
@@ -885,8 +949,58 @@ class snarlingCreature:
             self.status_timer > 0
         )
 
+    # ── Skin system (Evolve into…) ────────────────────────────────────────
+
+    def reload_skin(self, initial=False):
+        """Reload the skin pair from SKIN_DIR. Never raises.
+
+        Returns a dict for the /skin/reload endpoint / skin tool:
+          {"status": "applied"|"original"|"kept", "reason": str|None,
+           "active": bool}
+        "applied"  — custom skin (now) displays
+        "original" — no skin files; original GUI active
+        "kept"     — invalid/incomplete pair; previous skin retained on error
+        """
+        bg, border, err = _validate_skin_pair(SKIN_DIR)
+        with self._skin_lock:
+            if err is None:
+                # Atomic swap of the decoded cache under the lock.
+                self._skin_background = bg
+                self._skin_border = border
+                self._skin_active = bg is not None
+                self._skin_error = None
+                status = "applied" if self._skin_active else "original"
+                reason = None
+                if self._skin_active:
+                    print(f"[snarling] Skin applied ({SKIN_DIR})")
+                else:
+                    print("[snarling] No skin files — original GUI")
+            else:
+                # Keep the currently displayed skin; report the problem.
+                status = "kept"
+                reason = err
+                self._skin_error = err
+                print(f"[snarling] Skin reload kept previous ({err}{' — startup: original GUI' if initial else ''})")
+            active = self._skin_active
+            out_reason = reason if err is not None else (
+                "startup: invalid pair, original GUI" if (initial and err) else None)
+        return {"status": status, "reason": out_reason, "active": active}
+
+    def skin_status(self):
+        with self._skin_lock:
+            return {
+                "active": self._skin_active,
+                "error": self._skin_error,
+                "dir": SKIN_DIR,
+            }
+
     def draw_background(self):
-        """Fill background — slightly brighter when someone is present"""
+        """Skin background if active, else flat fill — brighter when someone is present"""
+        with self._skin_lock:
+            bg = self._skin_background
+        if bg is not None:
+            self.img.paste(bg, (0, 0))
+            return
         try:
             with self._environmental_lock:
                 env_proximity = self._environmental_state["proximity"]
@@ -899,8 +1013,15 @@ class snarlingCreature:
         b = int(46 + env_proximity * 8)    # 46 → 54
         self.draw.rectangle((0, 0, WIDTH, HEIGHT), fill=(r, g, b))
 
+    def _skin_border_active(self):
+        with self._skin_lock:
+            return self._skin_active
+
     def draw_outer_border(self):
-        """Draw the mood-colored rounded rectangle outer border"""
+        """Draw the mood-colored rounded rectangle outer border.
+        Skipped when a skin border owns the frame."""
+        if self._skin_border_active():
+            return
         color = self.get_color()
         # Outer border: rounded rectangle with thick stroke
         self.draw.rounded_rectangle(
@@ -911,7 +1032,10 @@ class snarlingCreature:
         )
 
     def draw_inner_frame(self):
-        """Draw thin white inner frame for double-border effect"""
+        """Draw thin white inner frame for double-border effect.
+        Skipped when a skin border owns the frame."""
+        if self._skin_border_active():
+            return
         inset = BORDER_MARGIN + INNER_FRAME_INSET
         self.draw.rounded_rectangle(
             (inset, inset, WIDTH - inset, HEIGHT - inset),
@@ -1153,12 +1277,46 @@ class snarlingCreature:
         x = (WIDTH - text_img.width) // 2 + self.animation_offset_x
         y = (HEIGHT - text_img.height) // 2 + self.animation_offset_y + face_y_offset - 10
 
+        # Soft local dimming behind the face when a skin is active so the
+        # artwork never competes with it. Uses the face's actual rendered
+        # box (follows banner shifts and animation offsets).
+        if self._skin_border_active():
+            self._apply_face_dimming(x, y, text_img.width, text_img.height)
+
         # Paste with alpha blending
         if text_img.mode == 'RGBA':
             mask = text_img.split()[3]  # Alpha channel
             self.img.paste(text_img, (x, y), mask)
         else:
             self.img.paste(text_img, (x, y))
+
+    def _apply_face_dimming(self, x, y, w, h):
+        """Feathered dark patch behind the face region (skin mode only).
+        Blends a soft rounded-rect dim into the composited background+border
+        so the resting face stays legible without a visible cutout."""
+        try:
+            from PIL import ImageFilter
+            pad = 28
+            x0 = max(0, x - pad)
+            y0 = max(0, y - pad)
+            x1 = min(WIDTH, x + w + pad)
+            y1 = min(HEIGHT, y + h + pad)
+            if x1 <= x0 or y1 <= y0:
+                return
+            box = (x0, y0, x1, y1)
+            region = self.img.crop(box).convert("RGBA")
+            overlay = Image.new("RGBA", region.size, (0, 0, 0, 115))
+            composite = Image.alpha_composite(region, overlay)
+            mask = Image.new("L", region.size, 0)
+            md = ImageDraw.Draw(mask)
+            md.rounded_rectangle(
+                (6, 6, region.size[0] - 6, region.size[1] - 6),
+                radius=16, fill=255)
+            mask = mask.filter(ImageFilter.GaussianBlur(9))
+            blended = Image.composite(composite, region, mask).convert("RGB")
+            self.img.paste(blended, box[:2])
+        except Exception as e:
+            append_log(f"face dimming failed (non-fatal): {e}")
 
     def draw_status(self):
         """Draw status banners at bottom within the banner area.
@@ -3186,18 +3344,24 @@ class snarlingCreature:
             self._draw_thermal_view()
             return
 
+        # Composite skin border above background, below face/UI
+        with self._skin_lock:
+            border = self._skin_border
+        if border is not None:
+            self.img.paste(border, (0, 0), border)
+
         # Normal rendering when awake — new design system
-        # 1. Background
+        # 1. Background (skin-aware)
         self.draw_background()
-        # 2. Outer border (mood ring)
+        # 2. Outer border (mood ring — no-op when skin owns the frame)
         self.draw_outer_border()
-        # 3. Inner frame
+        # 3. Inner frame (no-op when skin owns the frame)
         self.draw_inner_frame()
         # 4. Button indicators
         self.draw_button_indicators()
         # 5. Status boxes
         self.draw_status_boxes()
-        # 6. Face
+        # 6. Face (soft dimming behind it when a skin is active)
         self.draw_face()
         # 7. Separator + banner background (conditional)
         if self._is_banner_active():
@@ -3520,6 +3684,23 @@ if FLASK_AVAILABLE and approval_app:
             return jsonify({"status": "ok", "state": state})
         else:
             return jsonify({"error": "snarling not initialized"}), 503
+
+    @approval_app.route('/skin/reload', methods=['POST'])
+    def reload_skin_endpoint():
+        """Reload the skin pair at runtime (skin tool calls this after
+        atomically publishing a new pair). Never restarts snarling."""
+        global creature_instance
+        if not creature_instance:
+            return jsonify({"error": "snarling not initialized"}), 503
+        result = creature_instance.reload_skin()
+        return jsonify(result)
+
+    @approval_app.route('/skin/status', methods=['GET'])
+    def skin_status_endpoint():
+        global creature_instance
+        if not creature_instance:
+            return jsonify({"error": "snarling not initialized"}), 503
+        return jsonify(creature_instance.skin_status())
 
     @approval_app.route('/presence', methods=['GET'])
     def get_presence():
