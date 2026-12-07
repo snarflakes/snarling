@@ -569,8 +569,8 @@ class snarlingCreature:
         self._environmental_lock = threading.Lock()
 
         # Proximity-driven brightness transitions
-        self._brightness_target = 0.2
-        self._brightness_current = 0.2
+        self._brightness_target = max(0.2, self._absent_brightness_floor())
+        self._brightness_current = self._brightness_target
         self._brightness_ramp_start = 0
         self._brightness_ramp_duration = 0.7
 
@@ -994,6 +994,12 @@ class snarlingCreature:
                 "dir": SKIN_DIR,
             }
 
+
+    def _absent_brightness_floor(self):
+        """Backlight floor when nobody is present. Dark skin artwork needs a
+        higher floor than the original near-black background to stay visible."""
+        return 0.55 if self._skin_border_active() else 0.2
+
     def draw_background(self):
         """Skin background if active, else flat fill — brighter when someone is present"""
         with self._skin_lock:
@@ -1014,6 +1020,9 @@ class snarlingCreature:
         self.draw.rectangle((0, 0, WIDTH, HEIGHT), fill=(r, g, b))
 
     def _skin_border_active(self):
+        # Init-safe: early brightness calls may precede skin cache setup.
+        if not hasattr(self, "_skin_lock"):
+            return False
         with self._skin_lock:
             return self._skin_active
 
@@ -2043,7 +2052,7 @@ class snarlingCreature:
             # Person disappeared — dim down immediately (no perceptual delay on leaving)
             self._proximity_face_pending = "(≖◡◡≖)"  # Dozing
             self._proximity_face_time = now
-            self._brightness_target = 0.2
+            self._brightness_target = self._absent_brightness_floor()
             self._brightness_ramp_start = now
             self._brightness_ramp_duration = 0.9  # Slower fade-out
             # Clear the LED block so next presence starts fresh
@@ -2198,7 +2207,7 @@ class snarlingCreature:
             self._brightness_ramp_duration = 0.7
         else:
             # Absent — dim
-            self._brightness_target = 0.2
+            self._brightness_target = self._absent_brightness_floor()
             self._proximity_face_pending = "(≖◡◡≖)"  # Dozing
             self._proximity_face_time = now
             self._brightness_ramp_start = now
@@ -2234,7 +2243,7 @@ class snarlingCreature:
             self._brightness_ramp_start = now
             self._brightness_ramp_duration = 0.7
         else:
-            self._brightness_target = 0.2
+            self._brightness_target = self._absent_brightness_floor()
             self._proximity_face_pending = "(≖◡◡≖)"  # Dozing
             self._proximity_face_time = now
             self._brightness_ramp_start = now
@@ -3250,7 +3259,7 @@ class snarlingCreature:
                         self._environmental_state["proximity_zone"] = "absent"
                         self._environmental_state["display_zone"] = "absent"
                         self._environmental_state["display_proximity"] = 0.0
-                    self._brightness_target = 0.2
+                    self._brightness_target = self._absent_brightness_floor()
 
         # State is now set via direct /state API from the plugin (no polling)
 
@@ -3344,15 +3353,15 @@ class snarlingCreature:
             self._draw_thermal_view()
             return
 
+        # Normal rendering when awake — new design system
+        # 1. Background (skin-aware)
+        self.draw_background()
+
         # Composite skin border above background, below face/UI
         with self._skin_lock:
             border = self._skin_border
         if border is not None:
             self.img.paste(border, (0, 0), border)
-
-        # Normal rendering when awake — new design system
-        # 1. Background (skin-aware)
-        self.draw_background()
         # 2. Outer border (mood ring — no-op when skin owns the frame)
         self.draw_outer_border()
         # 3. Inner frame (no-op when skin owns the frame)
@@ -3791,7 +3800,7 @@ if FLASK_AVAILABLE and approval_app:
             creature_instance._brightness_ramp_start = now
             creature_instance._brightness_ramp_duration = 0.7
         else:
-            creature_instance._brightness_target = 0.2
+            creature_instance._brightness_target = creature_instance._absent_brightness_floor()
             creature_instance._proximity_face_pending = "(≖◡◡≖)"
             creature_instance._proximity_face_time = now
             creature_instance._brightness_ramp_start = now
