@@ -1404,7 +1404,11 @@ class snarlingCreature:
             else:
                 # Show subtle hint so user knows they can interact
                 hint_text = "• A: read  B: dismiss"
-                self.draw.text((text_left, banner_top + 20), hint_text, fill=(120, 120, 140), font=hint_font)
+                # Dark stroke halo (≈1px after render) so the hint stays
+                # legible over busy skin artwork
+                self.draw.text((text_left, banner_top + 20), hint_text,
+                               fill=(120, 120, 140), font=hint_font,
+                               stroke_width=1, stroke_fill=(10, 10, 14))
 
         # Approval alternating banners
         elif self.state == STATE_AWAITING_APPROVAL and hasattr(self, '_approval_banners'):
