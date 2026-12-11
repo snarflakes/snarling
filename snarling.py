@@ -1408,7 +1408,7 @@ class snarlingCreature:
                 # legible over busy skin artwork
                 self.draw.text((text_left, banner_top + 20), hint_text,
                                fill=(120, 120, 140), font=hint_font,
-                               stroke_width=1, stroke_fill=(255, 255, 255))
+                               stroke_width=1, stroke_fill=(10, 10, 14))
 
         # Approval alternating banners
         elif self.state == STATE_AWAITING_APPROVAL and hasattr(self, '_approval_banners'):
