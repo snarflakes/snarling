@@ -6,7 +6,7 @@ Screen: 320x240, rotated 180 degrees
 """
 
 from displayhatmini import DisplayHATMini
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 import time
 import math
 import random
@@ -141,6 +141,41 @@ BANNER_HEIGHT = 80            # Banner area height when visible
 # Directory resolved relative to snarling.py so the CWD never matters
 # (skins/current may be a symlink for atomic pair publication).
 SKIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins", "current")
+
+# Optional mood glow for custom skin borders. The border artwork keeps its
+# own colors; snarling tints feathered masks (derived from the border's own
+# alpha silhouette) with the state color so the frame reacts to thinking /
+# talking / approval. "tint" = state-color glow, "accent" = neutral white
+# wake glow, "off" = static border (original behavior). Sleep never glows.
+SKIN_BORDER_GLOW = os.environ.get("SKIN_BORDER_GLOW", "off").strip().lower()
+
+
+def _build_glow_masks(border_rgba):
+    """Derive skin-border glow masks from the border's own alpha silhouette.
+
+    Outer halo: dilated + feathered copy of the silhouette — traces every
+    curve and protrusion of the artwork. Inner coastline: successive erosion
+    shells of the empty interior, brightest nearest the border — a distance
+    ramp that hugs the frame's unique inner edge with no per-skin tuning.
+    """
+    alpha = border_rgba.getchannel("A")
+    solid = alpha.point(lambda v: 255 if v > 128 else 0)
+    outer = solid.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(3))
+    empty = solid.point(lambda v: 255 - v)
+    # Inner coastline: successive 1-px erosion shells of the empty interior;
+    # each ring is exactly one step from the border, weighted to decay outward
+    # so the glow hugs the frame's inner curve and dies by ~10px in. Open
+    # interior (face zone) stays at 0 — verified 200 at ring 1, 0 at center.
+    inner = Image.new("L", alpha.size, 0)
+    ring = empty
+    for strength in (200, 170, 140, 110, 85, 60, 40, 25, 12, 5):
+        eroded = ring.filter(ImageFilter.MinFilter(3))
+        shell = ImageChops.subtract(ring, eroded)
+        inner = ImageChops.lighter(inner, shell.point(lambda v, s=strength: min(255, (v * s) // 255)))
+        ring = eroded
+        if not ring.getbbox():
+            break
+    return outer, inner
 
 
 def _validate_skin_pair(dirpath):
@@ -645,6 +680,8 @@ class snarlingCreature:
         self._skin_lock = threading.Lock()
         self._skin_background = None   # PIL RGB Image or None (original GUI)
         self._skin_border = None       # PIL RGBA Image or None
+        self._skin_glow_outer = None   # L masks derived from border silhouette
+        self._skin_glow_inner = None
         self._skin_active = False
         self._skin_error = None
         self.reload_skin(initial=True)
@@ -969,6 +1006,15 @@ class snarlingCreature:
                 # Atomic swap of the decoded cache under the lock.
                 self._skin_background = bg
                 self._skin_border = border
+                if border is not None and SKIN_BORDER_GLOW != "off":
+                    try:
+                        outer, inner = _build_glow_masks(border)
+                    except Exception as exc:  # glow must never break skins
+                        print(f"[snarling] border glow mask build failed: {exc}")
+                        outer, inner = None, None
+                else:
+                    outer, inner = None, None
+                self._skin_glow_outer, self._skin_glow_inner = outer, inner
                 self._skin_active = bg is not None
                 self._skin_error = None
                 status = "applied" if self._skin_active else "original"
@@ -990,10 +1036,15 @@ class snarlingCreature:
 
     def skin_status(self):
         with self._skin_lock:
+            glow_ready = self._skin_glow_outer is not None or SKIN_BORDER_GLOW == "off"
             return {
                 "active": self._skin_active,
                 "error": self._skin_error,
                 "dir": SKIN_DIR,
+                "border_glow": {
+                    "mode": SKIN_BORDER_GLOW,
+                    "ready": glow_ready,
+                },
             }
 
 
@@ -3381,6 +3432,26 @@ class snarlingCreature:
         with self._skin_lock:
             border = self._skin_border
         if border is not None:
+            # Mood glow (SKIN_BORDER_GLOW): tint feathered masks derived from
+            # the border's own silhouette with the current state color.
+            # Sleep never glows; masks live only on border-active skins.
+            glow_color = self.get_color() if self.state != STATE_SLEEPING else None
+            if glow_color is not None and SKIN_BORDER_GLOW != "off":
+                with self._skin_lock:
+                    outer_m = self._skin_glow_outer
+                    inner_m = self._skin_glow_inner
+                if outer_m is not None and inner_m is not None:
+                    if SKIN_BORDER_GLOW == "accent":
+                        # Accent mode: constant warm-neutral wake halo.
+                        tint = (255, 190, 130)
+                        pulse = 0.0
+                    else:  # tint: state color with a gentle breathing pulse
+                        tint = glow_color
+                        pulse = 1.0 + 0.12 * math.sin(self.face_timer * 2.4)
+                    self.img.paste(Image.new("RGB", outer_m.size, tint), (0, 0),
+                                   outer_m.point(lambda v, k=pulse: int(v * k)))
+                    self.img.paste(Image.new("RGB", inner_m.size, tint), (0, 0),
+                                   inner_m.point(lambda v, k=pulse: min(255, int(v * k))))
             self.img.paste(border, (0, 0), border)
         # 2. Outer border (mood ring — no-op when skin owns the frame)
         self.draw_outer_border()
