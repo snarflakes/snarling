@@ -3435,7 +3435,21 @@ class snarlingCreature:
             # Mood glow (SKIN_BORDER_GLOW): tint feathered masks derived from
             # the border's own silhouette with the current state color.
             # Sleep never glows; masks live only on border-active skins.
-            glow_color = self.get_color() if self.state != STATE_SLEEPING else None
+            glow_color = None
+            if self.state != STATE_SLEEPING:
+                glow_color = self.get_color()
+            elif self._thermal_available:
+                # Presence wake: the sleeping face itself renders blue while a
+                # person is near (proximity faces cycle) — mirror that on the
+                # frame. Keyed to the same fast-debounced 2-frame display_zone
+                # the face uses, so glow and face twitch in lockstep.
+                # Same sleep-glow ban as at rest applies only when actually
+                # SLEEPING alone; presence wake is an awake gesture.
+                with self._environmental_lock:
+                    zone = self._environmental_state.get("display_zone",
+                                                          self._environmental_state.get("proximity_zone", "absent"))
+                if zone == "present":
+                    glow_color = COLOR_SLEEP
             if glow_color is not None and SKIN_BORDER_GLOW != "off":
                 with self._skin_lock:
                     outer_m = self._skin_glow_outer
