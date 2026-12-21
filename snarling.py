@@ -562,6 +562,8 @@ class snarlingCreature:
             "proximity_zone": "absent",
             "display_zone": "absent",       # fast-debounced zone for face/LED (2-frame)
             "display_proximity": 0.0,       # fast-debounced proximity for face/LED
+            "gaze_centroid": None,          # (row, col) of dominant thermal blob, 32x24 grid, for face gaze (wired later)
+            "gaze_ts": None,                # timestamp of last gaze_centroid update (stale >3min -> freeze gaze per SPECS)
             "source": "none",
             "last_change": None,
             "ambient_temp": None,
@@ -1944,6 +1946,17 @@ class snarlingCreature:
         """
         if self._v2_tracker is None:
             return
+
+        # Gaze feed: expose dominant blob's 2D centroid for the face renderer
+        # (wire-up comes later via faces.gaze; stored raw here under env lock).
+        if blobs:
+            try:
+                dominant = max(blobs, key=lambda b: b.get("pixel_count", 0))
+                with self._environmental_lock:
+                    self._environmental_state["gaze_centroid"] = dominant["centroid"]  # (row, col) on 32x24 grid
+                    self._environmental_state["gaze_ts"] = time.time()
+            except Exception as e:
+                append_log(f"gaze centroid update error: {e}")
 
         # Log first 3 frames on startup, then every 1000th frame for liveness
         if not hasattr(self, '_v2_frame_count'):
