@@ -3449,7 +3449,8 @@ class snarlingCreature:
                     zone = self._environmental_state.get("display_zone",
                                                           self._environmental_state.get("proximity_zone", "absent"))
                 if zone == "present":
-                    glow_color = COLOR_SLEEP
+                    # 25% dimmer than other-state glows (owner dial, 2026-12-21)
+                    glow_color = tuple(int(c * 0.75) for c in COLOR_SLEEP)
             if glow_color is not None and SKIN_BORDER_GLOW != "off":
                 with self._skin_lock:
                     outer_m = self._skin_glow_outer
