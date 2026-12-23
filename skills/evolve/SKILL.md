@@ -197,3 +197,10 @@ the result is from an atomic swap of a previous skin (kept for safety).
   tool publishes pairs, never touches code. If a skin seems missing a
   layer on the panel, check `git log --oneline feat/skin-system` rather
   than re-publishing blindly.
+- Keep the three copies of this skill identical after any edit: workshop
+  (`~/.openclaw/agents/main/agent/workshop-skills/evolve/SKILL.md`), active
+  (`~/.agents/skills/evolve/SKILL.md`), and repo
+  (`snarling/skills/evolve/SKILL.md` on `feat/skin-system`, commit + push
+  per Snar's standing push go-ahead for skill syncs). The repo copy exists
+  so the procedure ships with the code; sync it every time (2026-12-23:
+  it drifted silently for days).
