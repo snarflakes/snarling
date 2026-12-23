@@ -27,6 +27,18 @@ recovery rule below.
 
 Use the configured image generation tool (image_generate). Two assets:
 
+**Plan the palette FIRST (before the two calls):** while choosing the two
+prompts, be mindful that higher hue/brightness contrast between frame and
+background makes the frame stand out more on the panel; analogous families
+(<60° apart) let the frame disappear into the backdrop. Aim for noticeable
+separation when standout is wanted (complementary ~180° or split ~120–150°),
+but keep it a planning judgment, not a mandate — state both families
+concretely in each prompt (e.g. "warm gold chain" vs "plum dusk backdrop")
+and note in the border prompt that its metal and accents belong to the
+frame family rather than the background's palette. Prompt-level contrast
+replaces post-hoc repainting; after generation it is a measurement, not
+a fix.
+
 - **background.png** — full-bleed landscape at **4:3**, delivered at
   **320×240**. Portrait, scene, or abstract. Color and texture must carry
   continuously through the center. Leave a soft, dark, low-contrast area of
@@ -35,7 +47,8 @@ Use the configured image generation tool (image_generate). Two assets:
   Blend that area naturally — no visible box or cutout. Stronger shapes and
   brighter detail toward the sides/edges.
 - **border.png** — matching **320×240 transparent PNG** overlay. Theme
-  determines silhouette, thickness, color, texture, placement; may be
+  determines silhouette, thickness, texture, placement; COLOR comes from
+  the planned frame family, not the theme's background palette; may be
   irregular, asymmetrical, fragmented, extend inward. Transparency wherever
   the background should show through. Bold details clear of the live face
   (center ~160×80) and of the corner button labels, top status boxes, and
@@ -46,7 +59,25 @@ Never draw a face, text, buttons, or status indicators — Snarling renders
 those itself. If the generator returns a larger image, crop to 4:3 then
 resize to 320×240 before delivery.
 
-### Downscaling pixel-art sources: modal-cell, never LANCZOS (2026-12-07)
+**Hue-contrast gate (measured failure): frame and background must be
+complementary, not analogous.** The pixel-art pair sat ~30° apart on the
+wheel (border 77% @ 240–269° vs background edges 92% @ 210–239°, both blue)
+— camouflaged on the panel even with adequate luminance difference. Prompt
+the border in a complementary (~180°) or split-complementary/triadic (~120–150°)
+family from the background's dominant edge hue — never analogous (<60°).
+Before publish, measure hue histograms: dominant hue family of opaque border
+pixels vs dominant family of background pixels beneath them must separate by
+≥120°. Luminance difference is a secondary sanity check only (≥2×, both
+directions count) — it never substitutes for hue separation.
+**On gate failure, regenerate — never repaint.** Repainting generated assets
+programmatically (hue folds, saturation/luminance lifts) flattens authored
+shading into flat clip-art (measured disaster: detailed gold chain became
+neon cyan after an in-place recolor). The fix is better prompts: name the
+exact contrasting color family for the border and a background family that
+does not collide with it. If measurement still fails after two prompt
+generations, tell Snar the palette isn't achievable and let him decide.
+
+### Downscaling pixel-art sources: modal-cell, never LANCZOS
 LANCZOS/nearest blur or alias authentic pixel art into mush on a 320×240
 target (live-tested poorly). For any artwork that is already pixel art
 (e.g. real NFT sprites pulled from IPFS), downscale by **modal-cell**:
@@ -54,9 +85,9 @@ each output pixel = the representative color of its source cell
 (quantize //8, take modal bucket, use that bucket's true mean), then
 composite sprites the same way. Result keeps hard edges and flat zones —
 authentic grid-true pixels. Reserve LANCZOS for photographic/GAN-fuzzy
-sources, then quiet the face zone with a feathered mask (see Brightness
-section); modal-cell output only needs the brightness boosts. Generate both images in one
-request/session so they coordinate.
+sources. Generate both
+images in one request/session so the theme coordinates — but palette
+coordination must not satisfy the hue-contrast gate above; the gate decides.
 
 ### Recovery: wrong asset style
 Generators frequently interpret "border" prompts on both calls and return
@@ -84,7 +115,11 @@ the background (brightness ~1.5×, contrast ~1.1×) and the border
 (saturation ~1.45×, contrast ~1.25×, brightness ~1.18×) before publish,
 or the skin reads nearly black on the physical panel. Do not add any dark
 plate behind the ASCII faces — Snarling renders them directly on the
-artwork and dimming behind them reads as an opaque container.
+artwork. Never quiet, flatten, darken, or mask-paint over the face zone of
+generated artwork (measured disaster: a plum oval smudged over half a
+boutique scene) — the model's own composition is the artwork; if the face
+zone arrives too bright or busy, regenerate with a stronger face-zone
+instruction instead of post-processing.
 
 ## Run the pipeline in a subagent (never inline in main)
 
